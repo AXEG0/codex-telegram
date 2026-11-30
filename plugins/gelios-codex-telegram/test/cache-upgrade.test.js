@@ -52,10 +52,16 @@ for (const predecessor of [false, true]) test(predecessor
   const next = join(dirname(old), fixedVersion), release = join(root, 'release')
   const selected = join(root, 'selected.json'), completed = join(root, 'turn-completed'), turnStart = join(root, 'turn-start')
   const bindingReady = join(root, 'binding-ready'), supervisorEnv = join(root, 'supervisor-env.json')
+  const automaticUpdaters = join(root, 'automatic-updaters.jsonl')
   const jobStarted = join(root, 'job-started'), jobRelease = join(root, 'job-release'), jobDone = join(root, 'job-done')
   // A status read fails while the bridge restarts, so a failed check means "not yet".
   // A cleanup waits under its own bound, so it passes its own context.
   const eventually = (check, what, context = t) => until(context, check, what, { retry: () => true })
+  const waitForFakeUpdaters = instanceId => eventually(() => {
+    const records = existsSync(automaticUpdaters) ? readFileSync(automaticUpdaters, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+    return (!instanceId || records.some(record => record.unit === `codex-telegram-update-${instanceId}.service`)) &&
+      records.every(({ pid, identity }) => processInfo(pid)?.identity !== identity)
+  }, 'the fake supervisor’s automatic updaters exit')
   cleanup(t, 'owned background job', async hook => {
     if (!existsSync(jobStarted)) return
     writeFileSync(jobRelease, 'finish')
@@ -182,7 +188,45 @@ main().then(code => { process.exitCode = code }).catch(e => { console.error(e); 
 
   } else {
     writeFileSync(join(bin, 'systemd-run'), `#!/usr/bin/env node
-const {spawn}=require('node:child_process'),{openSync,writeFileSync}=require('node:fs');const args=process.argv.slice(2),at=args.indexOf('--'),env={};for(const arg of args.slice(0,at))if(arg.startsWith('--setenv=')){const part=arg.slice(9),i=part.indexOf('=');env[part.slice(0,i)]=part.slice(i+1)}writeFileSync(${JSON.stringify(supervisorEnv)},JSON.stringify({env:process.env,args}));const log=openSync(${JSON.stringify(join(stateDir, 'build-update.log'))},'a');const child=spawn(args[at+1],args.slice(at+2),{env,detached:true,stdio:['ignore',log,log]});child.unref();child.once('error',e=>{console.error(e);process.exitCode=1})
+const { spawn } = require('node:child_process')
+const { appendFileSync, closeSync, openSync, writeFileSync } = require('node:fs')
+const fail = error => { console.error(error); process.exitCode = 1 }
+async function main() {
+  const { processInfo } = await import(${JSON.stringify(new URL('../src/core.js', import.meta.url).href)})
+  const args = process.argv.slice(2), separator = args.indexOf('--'), env = {}
+  const options = args.slice(0, separator)
+  for (const option of options) if (option.startsWith('--setenv=')) {
+    const assignment = option.slice(9), equals = assignment.indexOf('=')
+    env[assignment.slice(0, equals)] = assignment.slice(equals + 1)
+  }
+  writeFileSync(${JSON.stringify(supervisorEnv)}, JSON.stringify({ env: process.env, args }))
+  const unit = options.find(option => option.startsWith('--unit=codex-telegram-update-'))?.slice(7)
+  let [command, ...commandArgs] = args.slice(separator + 1)
+  // The shell keeps its PID across exec. Hold it until its identity is on disk.
+  if (unit) {
+    commandArgs = ['-c', 'IFS= read -r ready && exec "$@"', 'fixture-updater', command, ...commandArgs]
+    command = '/bin/sh'
+  }
+  const log = openSync(${JSON.stringify(join(stateDir, 'build-update.log'))}, 'a')
+  let child
+  try { child = spawn(command, commandArgs, { env, detached: true, stdio: [unit ? 'pipe' : 'ignore', log, log] }) }
+  finally { closeSync(log) }
+  child.once('error', fail)
+  if (unit) {
+    child.stdin.on('error', fail)
+    try {
+      const identity = processInfo(child.pid)?.identity
+      if (!identity) throw new Error('Could not record the fixture updater process identity')
+      appendFileSync(${JSON.stringify(automaticUpdaters)}, JSON.stringify({ unit, pid: child.pid, identity }) + '\\n')
+    } catch (error) {
+      child.stdin.end()
+      throw error
+    }
+    child.stdin.end('\\n')
+  }
+  child.unref()
+}
+main().catch(fail)
 `, { mode: 0o700 })
   }
   cleanup(t, 'failure logs', () => { if (!verified) for (const path of [serviceLog, join(stateDir, 'build-update.log')]) if (existsSync(path)) console.error(path + '\n' + readFileSync(path, 'utf8').slice(-10000)) }, { timeout: 5_000 })
@@ -260,6 +304,7 @@ const {spawn}=require('node:child_process'),{openSync,writeFileSync}=require('no
   if (realSystemd) await eventually(async () => {
     try { execFileSync(manager, ['--user', 'is-active', `codex-telegram-update-${restarted.instanceId}.service`], { env, stdio: 'ignore' }); return false } catch { return true }
   }, 'transient supervisor finishes outside the stopped bridge cgroup')
+  else await waitForFakeUpdaters(predecessor ? null : restarted.instanceId)
   assert.notEqual(final.pid, restarted.pid)
   if (realSystemd) assert.equal(final.pid, Number(execFileSync(manager, ['--user', 'show', unit, '--property=MainPID', '--value'], { env, encoding: 'utf8' }).trim()))
   else assert.equal(final.pid, Number(readFileSync(pidFile)))
@@ -305,6 +350,7 @@ const {spawn}=require('node:child_process'),{openSync,writeFileSync}=require('no
       } else {
         const adopted = await eventually(async () => { const s = await status(); return s.ready && s.pluginVersion === '0.5.0' && s }, 'changed-entry automatic cutover')
         await eventually(async () => !existsSync(join(stateDir, 'update-transaction.json')), 'following cutover commits')
+        if (!realSystemd) await waitForFakeUpdaters(final.instanceId)
         assert.notEqual(adopted.pid, final.pid); assert.equal(adopted.threadId, final.threadId)
         assert.equal((await status()).automaticBuild, null)
         assert.equal(existsSync(join(adopted.pluginRoot, 'scripts/mcp.js')), false)
