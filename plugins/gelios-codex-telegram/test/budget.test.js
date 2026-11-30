@@ -37,9 +37,13 @@ const runtimeFiles = ['../../launch.sh', '../../launcher.js'].filter(existsSync)
 // Codex as its own text: 68 lines.
 // Release 0.4.32 runs every conversation in YOLO mode, whatever policy a terminal selects, and never reads Codex's
 // refusal of its switch as a missing conversation: 5 lines more.
+// Release 0.4.38 sends the messages and questions Codex's async tools send the user to the chat the bridge last
+// exchanged a message with, through the notice journal (#86): 26 lines.
+// Release 0.4.39 tells Codex which of its replies and edits Telegram left unanswered, once Telegram answers a write
+// again: the stall record, its probe and its event (#88): 125 lines.
 // Issue 57 adds the shared restoration barrier, native-aware recovery and transaction cleanup.
 // Recovery review settles a recorded native owner proven gone and reports changed protected state after settlement.
-const BUDGET = 9539
+const BUDGET = 9690
 
 test('the line count walks the whole plugin for .js, .mjs and .cjs modules, leaving out only tests, node_modules and the generated parser', () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-telegram-budget-'))

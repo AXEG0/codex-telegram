@@ -368,7 +368,13 @@ polling failures are numbered as a consecutive streak (`polling error (…);
 consecutive failure N, retrying in Ns`), and the first successful poll after a
 streak logs one `polling recovered after N consecutive failures over <duration>
 (first at <time>)` line. One outage reads as one numbered streak; scattered
-transient failures each read as failure 1 followed by its recovery.
+transient failures each read as failure 1 followed by its recovery. A reply or
+edit of Codex's own whose outcome is unknown opens a stall record (see [Message
+and attachment behavior](#message-and-attachment-behavior)) with one `stall
+record opened: since=<time>; by <send>` line, and its close logs one `stall
+record closed: since=<time>; until=<time>; closed by <method>; <each send>;
+event=<id>` line, the method marked `(probe)` when the probe's answer closed it
+and each send named with the times its handler began and ended.
 
 A Telegram `429 Too Many Requests` holds every Telegram call the bridge makes
 until the `retry_after` it names has passed, logged once as `<method> was rate
@@ -870,6 +876,60 @@ completes forward from the durable snapshot.
   cache). Removals, custom-emoji and paid reactions, reactions in groups and
   reactions to the sender's own messages the bridge remembers deliver nothing,
   and a reaction never pairs anyone or changes access.
+- Messages Codex sends mid-turn through its async tools,
+  `send_message_to_user_async` and `request_user_input_async` (a question's
+  options arrive as a list in its text), go to the one chat, and forum topic,
+  that this bridge last exchanged a message with, in either direction, whatever
+  started the turn. Last is the latest admitted Telegram input (a message, an
+  edit, a button press or a reaction) or `telegram_reply` that Telegram
+  accepted, by bridge sequence, read from `runtime.json`; the bridge's own
+  notices, `telegram_edit_message`, `telegram_react` and terminal or heartbeat
+  input never move it. A bot's chat gets the text as written, as
+  `telegram_reply` sends it; a person or group gets a rich message, with no
+  reply target. Only the bound conversation's messages go, each once, when its
+  item completes; an attached terminal still shows them as before. With no
+  exchange on record, as on a bridge used only from the terminal, nothing goes
+  to Telegram and the log says so; the message stays in the conversation's
+  history. Each is journaled with the notices under `alerts` before it is sent,
+  as kind `message`, so it is retried, held in order per chat and sent by a
+  restarted bridge as they are (see [Typing and alerts](#typing-and-alerts));
+  a lost Telegram answer can send it twice, and a long message split into
+  several Telegram messages is retried whole, so a part already sent can
+  arrive again; it can land after a later `telegram_reply` that a retry did
+  not hold, and a destination Telegram refuses for good stops getting both
+  messages and notices. A sent one is journaled as a reply out, so it keeps
+  that chat last, and a message sent late by a retry makes its chat the last
+  one exchanged with when it lands.
+- Sends of unknown outcome: Telegram's cloud Bot API can leave one bot's calls
+  unanswered for minutes to an hour, a 502 after about 15 s or no answer at
+  all, while other bots work. A `telegram_reply` or `telegram_edit_message`
+  call whose request left and got a 5xx or no answer joins a stall record kept
+  in the bridge's memory, and its result says `delivery unknown` (`edit outcome
+  unknown` for an edit), since when Telegram has left this bot's sends
+  unanswered, and not to send it again yet. Such a call joins whoever ended
+  its wait: Codex's cancel and the tool server's own deadline both close the
+  control connection, which the bridge cannot tell apart. A refusal Telegram
+  answers (4xx), a call that never left and a local error after Telegram
+  answered read as before, and the bridge's notices and the async messages
+  above keep their own retries and never join. The record closes on the first
+  write Telegram answers, ok or with a 4xx, that left after its last send
+  ended: a send, an edit, a typing call, a reaction, a press's answer, or the
+  probe, `setMyCommands` with the commands polling sets, sent a
+  minute after the record opened and a minute after each probe settles, so a
+  conversation that writes nothing still gets its event. Polls and reads
+  (`getUpdates`, `getMe`, `getFile`, `getChat`, `getChatMember`) never open,
+  hold or close it, since polls have answered while sends still failed. One
+  input then reaches Codex the way a press does, journaled in `runtime.json`
+  as a `telegram-stall-…` event. Its metadata line carries
+  `event=telegram_stall`, `since` and `until`, with the owner's chat when
+  `alertChat` names one, and no sender; it lists each send under To people, To
+  bots, Cards (its message with buttons got no answer; a press on it still
+  counts) or Edits, says what to do with each, and warns that messages sent to
+  the bot in the last 24 hours may still arrive. So a reply can reach its
+  reader twice, the second marked as a possible repeat; the bridge itself
+  sends nothing again. The event does not move the chat async messages go to.
+  A restart loses an open record; an event already journaled is delivered
+  after it.
 - After a Telegram message is prepared, the bridge renews Telegram's typing
   indicator every four seconds while that Codex turn remains busy. It stops on
   turn completion, permanent ingress failure, or bridge shutdown; an interim
@@ -886,7 +946,9 @@ completes forward from the durable snapshot.
   per run of failures (see [Typing and alerts](#typing-and-alerts)), recorded in
   `runtime.json` as a `telegram-out-…` event whose `source` is `Bridge`. A
   pending retry is saved in `runtime.json`, so a
-  restarted bridge resumes it, and `status` shows it as `turnRetry`.
+  restarted bridge resumes it, and `status` shows it as `turnRetry`. A turn
+  the stall event above reached is retried the same way; the event has no
+  chat, so its lasting failure sends no message.
 - Photos become Codex `localImage` input after authorization. Documents,
   voice/audio, video/video notes, stickers, and animations retain an authorized
   opaque attachment handle. With transcription configured, authorized

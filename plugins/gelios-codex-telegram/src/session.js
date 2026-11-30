@@ -553,6 +553,11 @@ export class SessionController {
     }
     if (isCurrentThread && message.method === 'item/started' && params.item?.type === 'enteredReviewMode' &&
         typeof params.turnId === 'string' && params.turnId) this.reviewTurnId = params.turnId
+    // A message Codex sends the user mid-turn (send_message_to_user_async, request_user_input_async) is an agent message
+    // marked async; its completion, the event app-server's in-process client must not drop, hands it to the bridge once.
+    const item = params.item
+    if (isCurrentThread && message.method === 'item/completed' && item?.type === 'agentMessage' && item.delivery === 'async' && typeof item.text === 'string' && item.text.trim())
+      this.onAsyncMessage?.({ threadId: params.threadId, turnId: params.turnId, itemId: item.id, text: item.text })
     if (message.method === 'turn/started' && isCurrentThread && params.turn?.id) {
       this.completeEmptyThread(params.threadId)
       // A review's first item names the turn that completes. Its start may name an inner turn instead.
@@ -593,9 +598,11 @@ export class SessionController {
       return
     }
     const messages = uniqueMessages([...(pending?.messages || []), ...this.telegramMessagesOf(turn.id)])
+    // The stall event (see stall.js) has no chat: a turn it reached is retried as a message's is, and no chat is told.
+    const stall = Boolean(pending?.stall) || this.stallTurn(turn.id)
     // A failed turn that handled no Telegram message showed its error in the terminal that started it.
-    if (!messages.length) return
-    this.retryOrReport({ threadId, attempt: pending?.attempt || 0, started: pending?.started || 0, messages },
+    if (!messages.length && !stall) return
+    this.retryOrReport({ threadId, attempt: pending?.attempt || 0, started: pending?.started || 0, messages, ...(stall ? { stall } : {}) },
       turn.error?.message || 'the turn failed without an error message', turnErrorKind(turn.error))
   }
   retryOrReport(retry, message, kind) {
