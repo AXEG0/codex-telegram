@@ -84,17 +84,22 @@ function changeSetting(store, access, key, raw) {
     const route = destination(access, config.alertChat)
     if (route.kind !== 'private' || route.user.role !== 'admin' || route.user.botUsername) throw new Error('alertChat must be the private chat of a paired administrator who is not a bot')
   }
+  // The health chat needs no pairing and no role, and setting it changes no access: it must be a person's private chat,
+  // never a group (the setting's check) nor a bot this policy pins; each notice checks again.
+  if (key === 'healthChat' && config.healthChat && access.users[config.healthChat]?.botUsername) throw new Error(HEALTH_NOT_BOT)
   atomicWriteJson(store.configPath, config)
   return false
 }
-// `set alertChat ID` asks Telegram before the change: a chat Telegram calls a bot's is refused, and so is the change when
-// Telegram cannot say. botChat is null only with no bot token configured yet; the bridge then asks before each notice.
+const HEALTH_NOT_BOT = 'healthChat must be the private chat of a person, not a bot'
+// `set alertChat ID` and `set healthChat ID` ask Telegram before the change: a chat Telegram calls a bot's is refused, and
+// so is the change when Telegram cannot say, as for a person who has never written to this bot. botChat is null only with
+// no bot token configured yet; the bridge then asks before each notice.
 export async function confirmAlertChat(action, botChat) {
-  if (action?.command !== 'set' || action.first !== 'alertChat' || !botChat) return
-  const chatId = parseSetting('alertChat', action.rest)
+  if (action?.command !== 'set' || !['alertChat', 'healthChat'].includes(action.first) || !botChat) return
+  const key = action.first, chatId = parseSetting(key, action.rest)
   if (!chatId) return
-  let bot; try { bot = await botChat(chatId) } catch (error) { throw new Error(`alertChat is unchanged: ${error.message}`) }
-  if (bot) throw new Error('alertChat must be the private chat of a paired administrator who is not a bot')
+  let bot; try { bot = await botChat(chatId) } catch (error) { throw new Error(`${key} is unchanged: ${error.message}`) }
+  if (bot) throw new Error(key === 'healthChat' ? HEALTH_NOT_BOT : 'alertChat must be the private chat of a paired administrator who is not a bot')
 }
 export function changeAccess(store, { command, first, second, rest, alias, role }) {
   const release = store.lockAccess()

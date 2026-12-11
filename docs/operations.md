@@ -150,8 +150,9 @@ normal" message per episode:
   to each chat the turn types in, and typing pauses. When the turn's own
   activity resumes, typing comes back only in the last private chat.
 - **Idle:** the session showed no activity or input for `idleMinutes`
-  (45 unless set), counted from the bridge's start. This one needs
-  `alertChat`, the private chat of a paired administrator who is not a bot,
+  (45 unless set), counted from the bridge's start. This one goes to
+  `healthChat` when that is set, and otherwise needs `alertChat`, the
+  private chat of a paired administrator who is not a bot,
   and only a bridge that polls the bot with no conflict since its last poll
   sends it. Polling is not activity; a message accepted into a turn is.
 - **Failed turns:** a turn that fails on a lasting error, or after the
@@ -179,14 +180,27 @@ after it gets one try: then the notice goes to `alertChat`, or nowhere without
 one; there `alertChat` hears once per run of failures. `alertChat` must be a paired administrator's private chat that
 Telegram does not call a bot: the bridge asks Telegram when the key is set and
 before each notice, and refuses the setting when Telegram cannot answer. With
-no bot token configured yet, the check waits for the first notice. Set the
-keys with `$telegram:access set KEY VALUE`:
+no bot token configured yet, the check waits for the first notice.
+
+`healthChat` names a person who watches the session's health without owning
+it: the idle notice and its recovery go there in place of `alertChat`, and
+nothing else does. It needs no pairing and no role, and gains nothing by the
+setting: no access, no answer to a question, no control, and no notice about
+a bot's chat or the stall event, which stay with `alertChat`. A paired chat
+can be set too. It must be a private chat that Telegram does not call a bot
+and that the access policy pins no bot to; the bridge asks Telegram when the
+key is set and before each notice, and refuses the setting when Telegram
+cannot answer, as it cannot for a person who has never written to the bot,
+whom Telegram also lets no bot reach. Its notices go as plain text with no
+reply target or topic, and a notice queued for a chat the key no longer
+names is dropped. Set the keys with `$telegram:access set KEY VALUE`:
 
 | Key | Values | Default |
 | --- | --- | --- |
 | `stuckMinutes` | minutes from above 0 to 10080 | 10 |
 | `idleMinutes` | minutes from above 0 to 10080 | 45 |
-| `alertChat` | the owner's numeric private chat ID, or `off` | none: no idle notice |
+| `alertChat` | the owner's numeric private chat ID, or `off` | none: no idle notice without `healthChat` |
+| `healthChat` | a person's numeric private chat ID, or `off` | none: the idle notice goes to `alertChat` |
 
 Notices are journaled in `runtime.json` under `alerts` (version 1) before they
 are sent, in order per chat, and each waits until it is sent, with no bound.

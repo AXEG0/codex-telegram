@@ -19,6 +19,8 @@ const CHECKS = {
   stuckMinutes: [value => Number.isFinite(value) && value > 0 && value <= 10_080, 'minutes from above 0 to 10080'],
   idleMinutes: [value => Number.isFinite(value) && value > 0 && value <= 10_080, 'minutes from above 0 to 10080'],
   alertChat: [value => value === '' || /^[1-9][0-9]*$/.test(value), "the owner's numeric private chat ID, or off for none"],
+  // The private chat of a person who gets the idle notice and its recovery in the owner's place, with no pairing needed.
+  healthChat: [value => value === '' || /^[1-9][0-9]*$/.test(value), "a person's numeric private chat ID, or off for none"],
 }
 export const SETTING_KEYS = Object.keys(CHECKS)
 // The format a reply or edit asked for: rich by default, else exactly one of FORMATS; any other value,
@@ -44,7 +46,7 @@ export function parseSetting(key, raw) {
   let value = raw
   if (['textChunkLimit', 'inboxRetentionHours', 'stuckMinutes', 'idleMinutes'].includes(key)) value = Number(raw)
   if (key === 'transcriptionLanguages') value = raw.split(',').map(code => code.trim()).filter(Boolean)
-  if (['receiptReaction', 'alertChat'].includes(key) && ['off', '""', "''"].includes(raw)) value = ''
+  if (['receiptReaction', 'alertChat', 'healthChat'].includes(key) && ['off', '""', "''"].includes(raw)) value = ''
   if (!CHECKS[key][0](value)) throw new Error(`${key} must be ${CHECKS[key][1]}`)
   return value
 }

@@ -341,7 +341,7 @@ class GeliosBridge extends SessionController {
       typing: { routes: () => this.telegram?.typingRoutes?.() ?? [], start: (chatId, threadId) => this.telegram?.startTyping?.(chatId, threadId), stop: (chatId, threadId) => this.telegram?.stopTyping?.(chatId, threadId),
         pause: held => { if (this.telegram) this.telegram.typingPaused = held }, lastPrivateChat: () => this.telegram?.lastPrivateChat },
       settings: () => { try { return monitorSettings(this.store.loadConfig()) } catch { return monitorSettings() } },
-      route: (chatId, threadId, options) => this.noticeRoute(chatId, threadId, options), owner: () => this.ownerRoute(),
+      route: (chatId, threadId, options) => this.noticeRoute(chatId, threadId, options), owner: () => this.ownerRoute(), health: () => this.healthRoute(),
       pollOwner: () => Boolean(this.telegram?.polling && !this.telegram.pollConflict), send: notice => this.sendNotice(notice),
       journal: { load: () => alertsOf(this.store.loadRuntime()), save: state => { const runtime = this.store.loadRuntime(); runtime.alerts = structuredClone(state); this.store.saveRuntime(runtime) } } })
     this.onActivity = fact => this.monitor.onFact(fact)
@@ -1016,6 +1016,16 @@ class GeliosBridge extends SessionController {
     const chatId = this.ownerByPolicy()
     return chatId && !(await this.isBotChat(chatId, ask)) ? { chatId, owner: true } : null
   }
+  // Where the idle notice and its recovery go: healthChat, the private chat of a person, set locally, which needs no
+  // pairing and gains nothing by it (no answer, control, role or owner's word), while Telegram does not call it a bot's
+  // and the policy pins no bot there; with no healthChat set, the owner's chat, as ownerRoute. It rejects when Telegram
+  // cannot say.
+  async healthRoute({ ask = true } = {}) {
+    let chatId; try { chatId = monitorSettings(this.store.loadConfig()).healthChat } catch { return null }
+    if (!chatId) return this.ownerRoute({ ask })
+    let pinned; try { pinned = Boolean(this.store.loadAccess().users?.[chatId]?.botUsername) } catch { return null }
+    return !pinned && !(await this.isBotChat(chatId, ask)) ? { chatId, health: true } : null
+  }
   // A message Codex sent the user through send_message_to_user_async or request_user_input_async goes to the one chat and
   // topic this bridge last exchanged a message with, in or out, whatever started the turn; with none, to no chat. It is
   // journaled with the notices before Telegram is called, so it is retried and sent by a restarted bridge as they are.
@@ -1027,9 +1037,16 @@ class GeliosBridge extends SessionController {
   }
   // A journaled notice, sent as plain text, with the policy and Telegram checked again for each try. A message from Codex
   // goes as telegram_reply sends it, rich, or plain to a bot, and is journaled as a reply out.
-  async sendNotice({ chatId, threadId, replyTo, text, owner, kind, format }) {
+  async sendNotice({ chatId, threadId, replyTo, text, owner, health, kind, format }) {
     if (!this.telegram || this.telegramConfigured === false) throw new Error('Telegram is not configured')
     if (owner && (await this.ownerRoute())?.chatId !== chatId) throw Object.assign(new Error('alertChat no longer names the owner\'s private chat'), { permanent: true })
+    // A notice to healthChat goes outside the pairing policy, since that chat needs no pairing: only while healthChat
+    // still names it, as plain text with no reply target, topic or buttons. Every other send keeps the policy's check.
+    if (health) {
+      const route = await this.healthRoute()
+      if (!route?.health || route.chatId !== chatId) throw Object.assign(new Error('healthChat no longer names this chat'), { permanent: true })
+      return this.telegram.healthNotice(chatId, text)
+    }
     const message = kind === 'message'
     return this.telegram.reply({ chat_id: chatId, text, format: message ? format : 'text', ...(replyTo ? { reply_to: replyTo } : {}), ...(threadId ? { message_thread_id: threadId } : {}) },
       message ? { source: 'Codex', notice: false } : { source: 'Bridge', notice: true })

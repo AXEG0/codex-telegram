@@ -872,3 +872,69 @@ test('after a stuck recovery typing comes back only in the last admitted private
   f.clock.now += 1000; f.app(item('started', 'cmd-1', 'commandExecution')); await f.tick()
   assert.deepEqual([f.sent().map(([chat, , text]) => [chat, text]).at(-1), f.typing()], [[GROUP, TEXTS.stuckRecovered], [`${ANN}:`]])
 })
+
+// A person who watches the session's health without being paired: healthChat takes the idle notice and its recovery.
+const WATCHER = '246'
+test('healthChat gets the idle notice and its recovery in alertChat\'s place with no pairing, and gains no access by it', async t => {
+  const f = fixture(t, { config: { alertChat: OWNER, healthChat: WATCHER, idleMinutes: 45 }, answer: botMember() })
+  const users = Object.keys(f.store.loadAccess().users).sort()
+  await f.tick(46 * MIN)
+  assert.deepEqual(f.sent(), [[WATCHER, undefined, TEXTS.idle(45 * MIN)]])
+  f.clock.now += 1000; f.app(turnStarted('turn-1')); await f.tick()
+  assert.deepEqual(f.sent(), [[WATCHER, undefined, TEXTS.idle(45 * MIN)], [WATCHER, undefined, TEXTS.idleRecovered]])
+  // The policy still refuses the chat: its messages reach no turn, and nothing in the access file changed.
+  assert.throws(() => f.store.destination(WATCHER), /not paired/)
+  await f.channel.handleUpdate(privateMessage(7, WATCHER))
+  assert.deepEqual(Object.values(f.store.loadRuntime().events).filter(event => event.chatId === WATCHER), [])
+  assert.deepEqual(Object.keys(f.store.loadAccess().users).sort(), users)
+  // No exchange with it, so an async message from Codex still goes to the chat last talked with, and none here.
+  assert.equal(f.store.lastExchange(), null)
+  assert.equal(f.bridge.ownerByPolicy(), OWNER)
+  const monitoring = (await f.bridge.handleControl('{"action":"status"}')).monitoring
+  assert.deepEqual([monitoring.alertChat, monitoring.healthChat], [OWNER, WATCHER])
+})
+
+test('with healthChat set, a bot\'s no-activity notice still goes to alertChat, and healthChat alone, with no alertChat, keeps the idle notice', async t => {
+  const f = fixture(t, { config: { alertChat: OWNER, healthChat: WATCHER, idleMinutes: 600 }, answer: botMember() })
+  f.channel.startTyping(BOT)
+  f.app(turnStarted('turn-1')); await f.tick(10 * MIN)
+  assert.deepEqual(f.sent().map(([to, , text]) => [to, text]), [[OWNER, TEXTS.stuck(10 * MIN)]])
+  const g = fixture(t, { config: { healthChat: WATCHER, idleMinutes: 45 }, answer: botMember() })
+  await g.tick(46 * MIN)
+  assert.deepEqual(g.sent(), [[WATCHER, undefined, TEXTS.idle(45 * MIN)]])
+})
+
+test('healthChat gets nothing while Telegram calls it a bot\'s or the policy pins a bot there, and a notice queued for a former healthChat is refused', async t => {
+  for (const [label, chat, answer] of [['Telegram calls it a bot', WATCHER, botMember(WATCHER)], ['a pinned bot', BOT, botMember()]]) {
+    const f = fixture(t, { config: { alertChat: OWNER, healthChat: chat, idleMinutes: 45 }, answer })
+    await f.tick(46 * MIN)
+    assert.deepEqual(f.sent(), [], label)
+  }
+  let down = true
+  const f = fixture(t, { config: { alertChat: OWNER, healthChat: WATCHER, idleMinutes: 15 }, answer: botMember(),
+    fail: method => down && method === 'sendMessage' ? new TelegramError('Bad Gateway', 502) : null })
+  await f.tick(16 * MIN)
+  assert.equal(f.bridge.monitor.state.notices.length, 1, 'the idle notice waits on a 5xx')
+  writeFileSync(f.store.configPath, JSON.stringify({ alertChat: OWNER, healthChat: '135', idleMinutes: 15 }))
+  down = false
+  await f.tick(MIN)
+  assert.deepEqual([f.sent(), f.bridge.monitor.state.notices], [[], []])
+  assert.ok(f.logs.some(line => /healthChat no longer names this chat/.test(line)))
+})
+
+test('healthChat is set locally with no pairing or role: a group or a pinned bot is refused, Telegram is asked first, and off clears it', async t => {
+  const f = fixture(t, { config: { alertChat: OWNER } })
+  changeAccess(f.store, { command: 'set', first: 'healthChat', rest: WATCHER })
+  assert.deepEqual(monitorSettings(f.store.loadConfig()), { stuckMs: 10 * MIN, idleMs: 45 * MIN, alertChat: OWNER, healthChat: WATCHER })
+  for (const [value, message] of [[BOT, /person, not a bot/], [GROUP, /numeric private chat ID/], ['0', /numeric private chat ID/]])
+    assert.throws(() => changeAccess(f.store, { command: 'set', first: 'healthChat', rest: value }), message)
+  // alertChat keeps its own rule: the same unpaired chat is refused there.
+  assert.throws(() => changeAccess(f.store, { command: 'set', first: 'alertChat', rest: WATCHER }), /not paired/)
+  changeAccess(f.store, { command: 'set', first: 'healthChat', rest: 'off' })
+  assert.deepEqual(monitorSettings(f.store.loadConfig()), { stuckMs: 10 * MIN, idleMs: 45 * MIN, alertChat: OWNER })
+  const action = { kind: 'access', command: 'set', first: 'healthChat', rest: WATCHER }
+  await assert.rejects(confirmAlertChat(action, async () => true), /healthChat must be the private chat of a person, not a bot/)
+  await assert.rejects(confirmAlertChat(action, async () => { throw new Error('could not tell whether chat 246 is a bot: Bad Request: chat not found') }), /healthChat is unchanged: could not tell/)
+  await confirmAlertChat(action, async () => false)
+  await confirmAlertChat({ ...action, rest: 'off' }, async () => true)
+})

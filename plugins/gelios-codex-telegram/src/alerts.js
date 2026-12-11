@@ -1,6 +1,7 @@
 // Telegram typing and alerts for the whole Codex turn: typing while the bound conversation's root turn runs,
-// a notice when a running turn shows no activity for stuckMinutes (10 unless set), a notice to the owner when
-// the session shows none for idleMinutes (45 unless set), and one notice per run of lasting turn failures.
+// a notice when a running turn shows no activity for stuckMinutes (10 unless set), a notice to the health chat, or to
+// the owner without one, when the session shows none for idleMinutes (45 unless set), and one notice per run of lasting
+// turn failures.
 // Each episode gets one recovery notice. The clocks read the native turn activity record (turn-activity.js):
 // the stuck clock its progressAt, which user input never moves, and the idle clock progress and input alike.
 // Polling, typing pulses and retry waits are not activity. The rules follow AXEG0/claude-telegram's typing.ts,
@@ -29,10 +30,13 @@ export const TEXTS = {
   failureRecovered: '✅ Back to normal: a Codex turn completed again.',
 }
 const minutes = (value, fallback) => Number.isFinite(value) && value > 0 && value <= 10_080 ? value : fallback
+const chatOf = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) ? value : null
 // The owner's monitoring settings in config.json; a value the controller would refuse falls back to the default.
+// healthChat, the chat the idle notice and its recovery go to in the owner's place, is named only when set.
 export function monitorSettings(config = {}) {
+  const healthChat = chatOf(config.healthChat)
   return { stuckMs: minutes(config.stuckMinutes, STUCK_MINUTES) * 60_000, idleMs: minutes(config.idleMinutes, IDLE_MINUTES) * 60_000,
-    alertChat: typeof config.alertChat === 'string' && /^[1-9][0-9]*$/.test(config.alertChat) ? config.alertChat : null }
+    alertChat: chatOf(config.alertChat), ...(healthChat ? { healthChat } : {}) }
 }
 // The journal in any supported version; a newer or damaged one is refused, never reset.
 export function alertsOf(runtime) {
@@ -52,17 +56,19 @@ const destKey = item => `${item.chatId}:${item.threadId || ''}`
 // Telegram refusing a send for good: any 4xx but a 429, a bad token (401) and no such chat (400, 404) included, as the
 // reference's failures.ts ends a chat's messages on one.
 const refused = error => error.permanent || (error.code >= 400 && error.code < 500 && error.code !== 429)
-const routeOf = item => ({ chatId: item.chatId, ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.owner ? { owner: true } : {}) })
+const routeOf = item => ({ chatId: item.chatId, ...(item.threadId ? { threadId: item.threadId } : {}), ...(item.owner ? { owner: true } : {}),
+  ...(item.health ? { health: true } : {}) })
 
 // typing: routes(), start(chatId, threadId), stop(chatId, threadId), pause(held), lastPrivateChat(). route(chatId,
 // threadId, { ask }) resolves where a notice about that route goes (the owner for a bot's chat), or null; it asks Telegram
 // unless ask is false, when it reads only pinned usernames and what Telegram already said, and with ask it rejects when
-// Telegram cannot say whether the chat is a bot's; owner() resolves the owner's validated chat or null;
+// Telegram cannot say whether the chat is a bot's; owner() resolves the owner's validated chat or null; health() resolves
+// where the idle notice goes, the health chat marked health or else the owner's chat, or null, and is owner() unless given;
 // pollOwner() whether this bridge polls the bot with no conflict since its last poll. send(notice), given its kind and format, throws an error with
 // permanent, code and retryAfterMs as Telegram or the policy answered. Nothing here rejects: errors are logged.
 export class Monitor {
-  constructor({ activity, typing, settings, route, owner, pollOwner, send, journal, now = Date.now, log = () => {} }) {
-    Object.assign(this, { activity, typing, settings, route, owner, pollOwner, send, journal, now, log })
+  constructor({ activity, typing, settings, route, owner, health = owner, pollOwner, send, journal, now = Date.now, log = () => {} }) {
+    Object.assign(this, { activity, typing, settings, route, owner, health, pollOwner, send, journal, now, log })
     this.state = structuredClone(journal.load()); this.delivering = null; this.timer = null; this.ticking = null; this.busy = new Set()
     // In this process only, never journaled: each unclassified notice's lookup count, and each failure's window, its
     // first try, shared by every chat the failure notifies (windowOf).
@@ -83,6 +89,7 @@ export class Monitor {
     return alertChat ? { chatId: alertChat, owner: true } : null
   }
   async ownerOrNull() { try { return await this.owner() } catch (error) { this.log(`alerts: the owner's chat is unconfirmed: ${error.message}`); return null } }
+  async healthOrNull() { try { return await this.health() } catch (error) { this.log(`alerts: the idle notice's chat is unconfirmed: ${error.message}`); return null } }
   start() { if (!this.timer) { this.timer = setInterval(() => this.tick(), TICK_MS); this.timer.unref?.() } void this.deliver() }
   stop() { clearInterval(this.timer); this.timer = null }
   save() { try { this.journal.save(this.state) } catch (error) { this.log(`alerts: could not journal: ${error.message}`) } }
@@ -137,12 +144,13 @@ export class Monitor {
       }
     }
     // Idle: no progress or input since the later of this bridge's start and the end of a wait. Only the poll owner
-    // alerts, and only to an owner the policy and Telegram still admit.
+    // alerts, and only to the health chat Telegram does not call a bot's or, with none set, to an owner the policy and
+    // Telegram still admit.
     const idle = () => !episodes.idle && !this.activity.waiting && this.pollOwner()
       && this.now() - Math.max(clocks.startedAt, clocks.progressAt ?? 0, clocks.inputAt ?? 0, clocks.waitEndedAt ?? 0) >= idleMs
     if (idle()) {
-      const owner = await this.ownerOrNull()
-      if (owner && idle()) { episodes.idle = { kind: 'idle', ...routeOf(owner), alertedAt: this.now() }; this.queue(owner, 'idle', TEXTS.idle(idleMs)); this.save() }
+      const to = await this.healthOrNull()
+      if (to && idle()) { episodes.idle = { kind: 'idle', ...routeOf(to), alertedAt: this.now() }; this.queue(to, 'idle', TEXTS.idle(idleMs)); this.save() }
     }
     void this.deliver()
   }
@@ -261,8 +269,8 @@ export class Monitor {
     }
   }
   status() {
-    const { stuckMs, idleMs, alertChat } = this.settings(), state = this.state
-    return { stuckMinutes: stuckMs / 60_000, idleMinutes: idleMs / 60_000, alertChat,
+    const { stuckMs, idleMs, alertChat, healthChat = null } = this.settings(), state = this.state
+    return { stuckMinutes: stuckMs / 60_000, idleMinutes: idleMs / 60_000, alertChat, healthChat,
       typing: [...this.typing.routes()].map(route => ({ chatId: route.chatId, ...(route.threadId ? { threadId: route.threadId } : {}), since: iso(route.began) })),
       episodes: Object.values(state.episodes).map(item => ({ kind: item.kind, ...routeOf(item), alertedAt: iso(item.alertedAt) })),
       pendingNotices: state.notices.map(item => ({ kind: item.kind, ...routeOf(item), observedAt: iso(item.observedAt), tries: item.unclassified ? this.lookups.get(item)?.tries ?? 0 : item.tries || 0 })),
