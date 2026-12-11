@@ -7,3 +7,5 @@ Include the plugin and Codex versions, a reproduction with synthetic data, and t
 ## Access boundary
 
 Pairing grants access to a Codex session with full filesystem access and no approval prompts. Roles identify participants; they do not provide filesystem isolation. Supported setup/access commands require the matching request entered in the owner's local Codex terminal, or an interactive owner command outside Codex. Telegram input cannot authorize those commands. The CLI conversation and model receive a token pasted into the configure skill. Keep the state directory private to that operating-system user; the checks on supported commands do not create a sandbox against arbitrary same-account filesystem access.
+
+`healthChat`, set the same local way, names a private chat the bridge sends the idle notice and its recovery to as plain text, and nothing else, with no pairing. It gains no access, role, answer or control by the setting; its own messages meet the access policy as any other chat's do.

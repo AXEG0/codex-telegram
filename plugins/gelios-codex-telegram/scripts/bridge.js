@@ -1016,13 +1016,9 @@ class GeliosBridge extends SessionController {
     const chatId = this.ownerByPolicy()
     return chatId && !(await this.isBotChat(chatId, ask)) ? { chatId, owner: true } : null
   }
-  // Where the idle notice and its recovery go: healthChat, the private chat of a person, set locally, which needs no
-  // pairing and gains nothing by it (no answer, control, role or owner's word), while access is not disabled, the policy
-  // pins no bot there and Telegram does not call it a bot's; with no healthChat set, the owner's chat, as ownerRoute
-  // always finds it. With ask false, as the idle tick calls it, a healthChat Telegram has not classified yet counts as a
-  // person's, so the tick asks Telegram nothing, and the check before each send asks (sendNotice): a lookup that fails
-  // waits and is tried again as any send is, and Telegram's 4xx answer stops that chat once. With ask it rejects when
-  // Telegram cannot say.
+  // The idle notice's chat: healthChat, a person's private chat set locally that needs no pairing and gains nothing by it,
+  // unless access is disabled, a pinned bot is there or Telegram calls it a bot's (asked only with ask, which the idle tick
+  // leaves off, so the check before each send asks and retries or stops as any send); else the owner's, as ownerRoute.
   async healthRoute({ ask = true } = {}) {
     let chatId; try { chatId = monitorSettings(this.store.loadConfig()).healthChat } catch { return null }
     if (!chatId) return this.ownerRoute()
@@ -1044,8 +1040,7 @@ class GeliosBridge extends SessionController {
   async sendNotice({ chatId, threadId, replyTo, text, owner, health, kind, format }) {
     if (!this.telegram || this.telegramConfigured === false) throw new Error('Telegram is not configured')
     if (owner && (await this.ownerRoute())?.chatId !== chatId) throw Object.assign(new Error('alertChat no longer names the owner\'s private chat'), { permanent: true })
-    // A notice to healthChat goes outside the pairing policy, since that chat needs no pairing: only while healthChat
-    // still names it, as plain text with no reply target, topic or buttons. Every other send keeps the policy's check.
+    // healthChat needs no pairing, so its notice skips the policy's check, only while the key still names it; plain text.
     if (health) {
       const route = await this.healthRoute()
       if (!route?.health || route.chatId !== chatId) throw Object.assign(new Error('healthChat no longer names this chat, or access is disabled'), { permanent: true })

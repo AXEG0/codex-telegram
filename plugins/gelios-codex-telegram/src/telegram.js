@@ -1126,9 +1126,8 @@ export class TelegramChannel {
     try { this.store.destination(chatId) } catch (error) { this.log(`telegram: notice to chat ${chatId} withheld: ${error.message}`); return [] }
     return this.sendMessage(chatId, text, threadId ? { message_thread_id: Number(threadId) } : {})
   }
-  // An idle notice of the bridge's own to healthChat, a person's private chat the owner set locally (see healthRoute in
-  // bridge.js): plain text to that one chat, sent with no policy check, since that chat needs no pairing. It records the
-  // message as the bot's own and no exchange, so no async message or typing follows it there.
+  // The idle notice to healthChat (healthRoute in bridge.js): plain text with no policy check, since that chat needs no
+  // pairing, recorded as the bot's own message and no exchange, so no async message or typing follows it there.
   healthNotice(chatId, text) { return this.sendMessage(chatId, text) }
   async sendText(chatId, text, extra) {
     const sent = []
