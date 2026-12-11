@@ -938,3 +938,17 @@ test('healthChat is set locally with no pairing or role: a group or a pinned bot
   await confirmAlertChat(action, async () => false)
   await confirmAlertChat({ ...action, rest: 'off' }, async () => true)
 })
+
+test('healthChat gets nothing while access is disabled, and the idle tick asks Telegram nothing: a chat Telegram cannot find is asked once and stops', async t => {
+  const f = fixture(t, { config: { alertChat: OWNER, healthChat: WATCHER, idleMinutes: 45 }, answer: botMember() })
+  changeAccess(f.store, { command: 'policy', first: 'disabled' })
+  await f.tick(46 * MIN); await f.tick(MIN)
+  assert.deepEqual([f.sent(), f.bridge.monitor.state.notices], [[], []])
+  const g = fixture(t, { config: { alertChat: OWNER, healthChat: WATCHER, idleMinutes: 45 },
+    fail: (method, params) => method === 'getChatMember' && params.chat_id === WATCHER ? new TelegramError('Bad Request: chat not found', 400) : null })
+  await g.tick(46 * MIN)
+  for (let n = 0; n < 30; n++) await g.tick(TICK_MS)
+  assert.deepEqual(g.sent(), [])
+  assert.equal(g.calls.filter(call => call.method === 'getChatMember' && call.params.chat_id === WATCHER).length, 1)
+  assert.deepEqual([g.bridge.monitor.state.notices, g.bridge.monitor.state.episodes.idle.stopped], [[], true])
+})

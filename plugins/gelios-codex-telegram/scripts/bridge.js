@@ -341,7 +341,7 @@ class GeliosBridge extends SessionController {
       typing: { routes: () => this.telegram?.typingRoutes?.() ?? [], start: (chatId, threadId) => this.telegram?.startTyping?.(chatId, threadId), stop: (chatId, threadId) => this.telegram?.stopTyping?.(chatId, threadId),
         pause: held => { if (this.telegram) this.telegram.typingPaused = held }, lastPrivateChat: () => this.telegram?.lastPrivateChat },
       settings: () => { try { return monitorSettings(this.store.loadConfig()) } catch { return monitorSettings() } },
-      route: (chatId, threadId, options) => this.noticeRoute(chatId, threadId, options), owner: () => this.ownerRoute(), health: () => this.healthRoute(),
+      route: (chatId, threadId, options) => this.noticeRoute(chatId, threadId, options), owner: () => this.ownerRoute(), health: () => this.healthRoute({ ask: false }),
       pollOwner: () => Boolean(this.telegram?.polling && !this.telegram.pollConflict), send: notice => this.sendNotice(notice),
       journal: { load: () => alertsOf(this.store.loadRuntime()), save: state => { const runtime = this.store.loadRuntime(); runtime.alerts = structuredClone(state); this.store.saveRuntime(runtime) } } })
     this.onActivity = fact => this.monitor.onFact(fact)
@@ -1017,14 +1017,18 @@ class GeliosBridge extends SessionController {
     return chatId && !(await this.isBotChat(chatId, ask)) ? { chatId, owner: true } : null
   }
   // Where the idle notice and its recovery go: healthChat, the private chat of a person, set locally, which needs no
-  // pairing and gains nothing by it (no answer, control, role or owner's word), while Telegram does not call it a bot's
-  // and the policy pins no bot there; with no healthChat set, the owner's chat, as ownerRoute. It rejects when Telegram
-  // cannot say.
+  // pairing and gains nothing by it (no answer, control, role or owner's word), while access is not disabled, the policy
+  // pins no bot there and Telegram does not call it a bot's; with no healthChat set, the owner's chat, as ownerRoute
+  // always finds it. With ask false, as the idle tick calls it, a healthChat Telegram has not classified yet counts as a
+  // person's, so the tick asks Telegram nothing, and the check before each send asks (sendNotice): a lookup that fails
+  // waits and is tried again as any send is, and Telegram's 4xx answer stops that chat once. With ask it rejects when
+  // Telegram cannot say.
   async healthRoute({ ask = true } = {}) {
     let chatId; try { chatId = monitorSettings(this.store.loadConfig()).healthChat } catch { return null }
-    if (!chatId) return this.ownerRoute({ ask })
-    let pinned; try { pinned = Boolean(this.store.loadAccess().users?.[chatId]?.botUsername) } catch { return null }
-    return !pinned && !(await this.isBotChat(chatId, ask)) ? { chatId, health: true } : null
+    if (!chatId) return this.ownerRoute()
+    let access; try { access = this.store.loadAccess() } catch { return null }
+    if (access.dmPolicy === 'disabled' || access.users?.[chatId]?.botUsername) return null
+    return await this.isBotChat(chatId, ask) ? null : { chatId, health: true }
   }
   // A message Codex sent the user through send_message_to_user_async or request_user_input_async goes to the one chat and
   // topic this bridge last exchanged a message with, in or out, whatever started the turn; with none, to no chat. It is
@@ -1044,7 +1048,7 @@ class GeliosBridge extends SessionController {
     // still names it, as plain text with no reply target, topic or buttons. Every other send keeps the policy's check.
     if (health) {
       const route = await this.healthRoute()
-      if (!route?.health || route.chatId !== chatId) throw Object.assign(new Error('healthChat no longer names this chat'), { permanent: true })
+      if (!route?.health || route.chatId !== chatId) throw Object.assign(new Error('healthChat no longer names this chat, or access is disabled'), { permanent: true })
       return this.telegram.healthNotice(chatId, text)
     }
     const message = kind === 'message'
